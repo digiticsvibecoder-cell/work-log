@@ -212,6 +212,21 @@ details.fold > summary:hover { color: var(--ink); }
 .w-body { padding: 0 1.1rem 1.1rem; }
 .wip-sum { color: var(--ink-3); margin: .25rem 0 0; }
 
+/* ---------- top (أبرز الإنجازات) ---------- */
+.hl-intro { margin: .5rem 0 0; color: var(--ink-3); max-inline-size: 46rem; }
+.hl-group { margin-block: 1.5rem 2.25rem; }
+.hl-grid { display: grid; gap: .75rem; margin-block-start: .9rem; }
+@media (min-width: 860px) { .hl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.hl { min-inline-size: 0; padding: 1rem 1.1rem 1.05rem; background: var(--surface); border-radius: var(--r); scroll-margin-block-start: 4rem; }
+.hl-title { margin: 0 0 .55rem; font-size: 1.0625rem; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.hl-metric { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .6rem; margin: 0 0 .65rem; padding-block-end: .65rem; border-block-end: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.hl-before { color: var(--ink-3); }
+.hl-arrow { color: var(--ink-3); }
+.hl-after { font-size: clamp(1.3rem, 1.1rem + .9vw, 1.7rem); font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; }
+.hl .body { font-size: .975rem; overflow-wrap: anywhere; }
+.hl .body ul { list-style: none; padding: 0; }
+.hl .body li { margin-block: .35rem; }
+
 /* ---------- stats ---------- */
 .kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-block: 1rem 2rem; }
 .kpi { padding: .5rem 1rem .75rem; border-inline-start: 1px solid var(--line); }
@@ -291,8 +306,9 @@ footer p { margin: .15rem 0; }
   .print-only { display: block; margin: .4rem 0 0; color: #333; }
   .wrap { max-inline-size: none; padding: 0; }
   [data-collapsible][hidden] { display: block !important; }
-  .wcard, .item-more { background: none; padding-inline: 0; }
-  .entry, .wcard, .item-more, .index tr { break-inside: avoid; }
+  .wcard, .hl, .item-more { background: none; padding-inline: 0; }
+  .hl-grid { display: block; }
+  .entry, .wcard, .hl, .item-more, .index tr { break-inside: avoid; }
   .proj-head, .wgroup > h2 { break-after: avoid; }
   a { text-decoration: none; }
   .chip { border: 1px solid currentColor; }
@@ -370,6 +386,7 @@ footer p { margin: .15rem 0; }
       </form>
     </section>
     <section class="view" id="v-today" role="tabpanel" hidden></section>
+    <section class="view" id="v-top" role="tabpanel" hidden></section>
     <section class="view" id="v-wip" role="tabpanel" hidden></section>
     <section class="view" id="v-days" role="tabpanel" hidden></section>
     <section class="view" id="v-done" role="tabpanel" hidden></section>
@@ -567,6 +584,7 @@ const titleOf = (h3) => h3.replace(/^###\s*/, '').replace(/^\d{4}-\d{2}-\d{2}(?:
 
 function sectionKind(name) {
   if (/ملخص/.test(name)) return 'index';
+  if (/^أبرز/.test(name)) return 'top'; // «أبرز الإنجازات»: مختارة، وكل بند بيتصنّف بأول عنوانه («مجسّم: …»)
   if (/شغّال عليه|شغال عليه/.test(name)) return 'wip';
   if (/إزاي الملف|ازاي الملف/.test(name)) return 'how';
   return 'project';
@@ -596,7 +614,7 @@ function scopeAchievements(md, company) {
       const name = l.slice(3).trim();
       kind = sectionKind(name);
       if (kind === 'project') { secCompany = companyOfText(name.replace(/^\d+\)\s*/, '')); sec = { head: l, intro: [], entries: [] }; }
-      else if (kind === 'index' || kind === 'wip') out.push(l);
+      else if (kind === 'index' || kind === 'wip' || kind === 'top') out.push(l);
       continue;
     }
     if (kind === 'pre') {
@@ -679,7 +697,8 @@ const coNow = () => (BASE && BASE.scope) || (S.company !== 'all' ? S.company : '
 const WIP_SEC = { id: 'wip', name: 'شغّال عليه دلوقتي', intro: [], wip: true };
 function cleanProject(name) { return name.replace(/^\d+\)\s*/, '').split(' — ')[0].trim(); }
 function parseAchievements(md) {
-  const R = { title: '', subtitle: '', intro: [], sections: [], entries: [], wipOld: [], index: [] };
+  const R = { title: '', subtitle: '', intro: [], sections: [], entries: [], wipOld: [], index: [], top: [] };
+  let topCur = null;
   let mode = 'pre', sec = null, cur = null;
   const close = () => { if (cur) { R.entries.push(cur); cur = null; } };
   for (const raw of md.replace(/\r\n/g, '\n').split('\n')) {
@@ -688,7 +707,9 @@ function parseAchievements(md) {
     if (l.startsWith('## ')) {
       close();
       const name = l.slice(3).trim();
+      topCur = null;
       if (/ملخص/.test(name)) mode = 'index';
+      else if (/^أبرز/.test(name)) mode = 'top';
       else if (/شغّال عليه|شغال عليه/.test(name)) { mode = 'wip'; sec = WIP_SEC; }
       else if (/إزاي الملف|ازاي الملف/.test(name)) mode = 'how';
       else { mode = 'project'; sec = { id: String(R.sections.length), name: cleanProject(name), intro: [] }; R.sections.push(sec); }
@@ -701,6 +722,11 @@ function parseAchievements(md) {
         const c = l.split('|').slice(1, -1).map((x) => x.trim());
         if (c.length >= 3) R.index.push({ name: c[0], period: c[1], size: c.slice(2).join(' | ') });
       }
+      continue;
+    }
+    if (mode === 'top') {
+      if (l.startsWith('### ')) { topCur = { head: l.slice(4).trim(), body: [] }; R.top.push(topCur); }
+      else if (topCur) topCur.body.push(raw);
       continue;
     }
     if (mode === 'project' || mode === 'wip') {
@@ -751,6 +777,24 @@ function finishEntry(e, i) {
   e.hay = norm(e.title + ' ' + e.statusText + ' ' + bodyText + ' ' + e.sec.name);
   e.words = keyWords(e.title + ' ' + e.summary);
   e.id = `e-${e.date}-${i}`;
+}
+/** بند في «أبرز الإنجازات»: `### المشروع: العنوان` وتحته `- **الرقم:** قبل ← بعد` وباقي النقط (الدليل…). */
+function finishTop(t, i) {
+  const m = t.head.match(/^([^:\n]{1,32}):\s+(.*)$/);
+  t.project = m ? m[1].trim() : ''; t.title = m ? m[2].trim() : t.head;
+  const body = t.body.slice(), re = /^\s*-\s+\*\*الرقم:?\*\*:?\s*/;
+  const k = body.findIndex((l) => re.test(l));
+  t.metric = '';
+  if (k >= 0) {
+    let j = k + 1, s = body[k].replace(re, '');
+    while (j < body.length && body[j].trim() && !/^\s*-\s/.test(body[j])) s += ' ' + body[j++].trim();
+    t.metric = s.trim(); body.splice(k, j - k);
+  }
+  t.ctx = { web: DOLPHIN_WEB };
+  t.html = blocks(body, t.ctx);
+  t.text = body.map((l) => plain(l.trim()).replace(/^- /, '   ')).filter((l) => l.trim()).join('\n');
+  t.hay = norm(t.head + ' ' + t.body.join(' '));
+  t.id = 'top-' + i;
 }
 function oldWipToEntry(b, i) {
   const m = b.match(/^\*\*(\d{4}-\d{2}-\d{2})(?:\s*[←→]\s*(\d{4}-\d{2}-\d{2}))?\s*[—–-]\s*([\s\S]+?)\*\*\s*[—–:]?\s*([\s\S]*)$/);
@@ -805,6 +849,7 @@ function buildModel(DATA, version) {
   const A = parseAchievements(DATA.sources.achievements.text);
   A.entries.forEach(finishEntry);
   A.wipOld.forEach((b, i) => A.entries.push(oldWipToEntry(b, i)));
+  A.top.forEach(finishTop);
   const DAILY = parseDaily(DATA.sources.daily.text);
   Object.assign(STATUS, DAILY.legend);
   const done = A.entries.filter((e) => !e.wip);
@@ -825,7 +870,7 @@ function buildModel(DATA, version) {
     return { ...r, id: i, from: s[0] || null, to: s[s.length - 1] || null, hay: norm(r.name + ' ' + r.period + ' ' + r.size) };
   });
   const workDays = [...new Set([...DAILY.days.filter((d) => d.items.length).map((d) => d.date), ...byDay.keys()])].filter((d) => d >= START && d <= TODAY).sort();
-  return { DATA, version, A, done, wip, DAILY, START, byDay, entriesByDay, dayMap, index, workDays, repos };
+  return { DATA, version, A, top: A.top, done, wip, DAILY, START, byDay, entriesByDay, dayMap, index, workDays, repos };
 }
 function matchEntry(text, date, entriesByDay) {
   const cands = entriesByDay.get(date) || [];
@@ -843,6 +888,7 @@ function matchEntry(text, date, entriesByDay) {
 /* ================= state & routing ================= */
 const TABS = [
   { id: 'today', label: 'النهارده' },
+  { id: 'top', label: 'الأبرز' },
   { id: 'wip', label: 'شغّال عليه' },
   { id: 'days', label: 'كل الأيام' },
   { id: 'done', label: 'الإنجازات' },
@@ -984,6 +1030,26 @@ function renderToday() {
   $('#v-today').innerHTML = html;
   return '';
 }
+function filteredTop() { const ts = terms(S.q); return M.top.filter((t) => !ts.length || matches(t.hay, ts)); }
+function topCard(t) {
+  const parts = t.metric.split(/\s+←\s+/);
+  const metric = !t.metric ? '' : parts.length === 2
+    ? `<p class="hl-metric"><span class="hl-before"><span class="sr">قبل: </span>${inline(parts[0], t.ctx)}</span><span class="hl-arrow" aria-hidden="true">←</span><strong class="hl-after"><span class="sr">بعد: </span>${inline(parts[1], t.ctx)}</strong></p>`
+    : `<p class="hl-metric"><strong class="hl-after">${inline(t.metric, t.ctx)}</strong></p>`;
+  return `<article class="hl" id="${t.id}"><h3 class="hl-title">${inline(t.title, t.ctx)}</h3>${metric}<div class="body">${t.html}</div></article>`;
+}
+function renderTop() {
+  const list = filteredTop(), ts = terms(S.q);
+  let html = '';
+  if (list.length) {
+    html = '<p class="hl-intro">أهم اللي اتعمل، وكل حاجة برقمها ودليلها. القايمة دي مختارة — كل التفاصيل في «الإنجازات».</p>';
+    const groups = [];
+    for (const t of list) { let g = groups.find((x) => x.name === t.project); if (!g) groups.push(g = { name: t.project, items: [] }); g.items.push(t); }
+    for (const g of groups) html += `<section class="hl-group">${g.name ? `<div class="proj-head"><h2>${esc(g.name)}</h2><span class="n">${g.items.length}</span></div>` : ''}<div class="hl-grid">${g.items.map(topCard).join('')}</div></section>`;
+  } else html = emptyState(ts.length ? 'مفيش حاجة في الأبرز بالبحث ده.' : 'لسه مفيش حاجة هنا.', !!ts.length);
+  const v = $('#v-top'); v.innerHTML = html; highlight(v);
+  return list.length ? count(list.length, 'entry') : '';
+}
 function renderWip() {
   const ts = terms(S.q);
   const list = M.wip.filter((e) => !ts.length || matches(e.hay, ts)).sort((a, b) => b.last.localeCompare(a.last) || b.date.localeCompare(a.date));
@@ -1105,7 +1171,7 @@ let lastResult = '';
 function render() {
   $('#boot').hidden = true; $('#gate').hidden = true;
   $('#tabbar').hidden = false; $('#toolbar').hidden = false; $('#footer').hidden = false;
-  const counts = { today: (M.dayMap.get(S.day || TODAY)?.items.length) || '', wip: M.wip.length, days: M.workDays.length, done: M.done.length, stats: '' };
+  const counts = { today: (M.dayMap.get(S.day || TODAY)?.items.length) || '', top: M.top.length || '', wip: M.wip.length, days: M.workDays.length, done: M.done.length, stats: '' };
   $('#tabs').innerHTML = TABS.map((t) => `<button type="button" role="tab" class="tab" id="t-${t.id}" aria-controls="v-${t.id}" aria-selected="${S.tab === t.id}" tabindex="${S.tab === t.id ? 0 : -1}">${t.label}${counts[t.id] !== '' ? `<span class="c">${counts[t.id]}</span>` : ''}</button>`).join('');
   for (const t of TABS) { const v = $('#v-' + t.id); v.hidden = S.tab !== t.id; v.setAttribute('aria-labelledby', 't-' + t.id); if (v.hidden) v.innerHTML = ''; }
   const filt = FILTER_TABS.has(S.tab);
@@ -1126,7 +1192,7 @@ function render() {
   if (!keys.includes(S.status)) S.status = 'all';
   $('#status').innerHTML = `<option value="all">كل الحالات</option>` + keys.map((k) => `<option value="${k}">${EMO_OF[k]} ${esc(STATUS[k])}</option>`).join('');
   $('#status').value = S.status;
-  const r = { today: renderToday, wip: renderWip, days: renderDays, done: renderDone, stats: renderStats }[S.tab]();
+  const r = { today: renderToday, top: renderTop, wip: renderWip, days: renderDays, done: renderDone, stats: renderStats }[S.tab]();
   lastResult = r;
   const rg = range(), filtered = filt && (S.status !== 'all' || S.period !== 'all' || (S.tab === 'done' && S.project !== 'all')) || !!S.q;
   $('#result').innerHTML = r ? `${esc(r)}${filt && (rg[0] || rg[1]) ? ` · ${fRange(rg[0] || M.START, rg[1] || TODAY)}` : ''}${filtered ? ' · <button type="button" class="linkish" data-act="reset">امسح الفلاتر</button>' : ''}` : '';
@@ -1165,6 +1231,7 @@ function summaryText() {
     const items = rec ? rec.items : [];
     return head(`${todayHeading(day)} — ${fWD(day)} ${fDMY(day)}`) + '\n' + (items.map((i) => em(i.status) + plain(i.text)).join('\n') || 'مفيش بنود متسجّلة.');
   }
+  if (S.tab === 'top') return head(`أبرز الإنجازات (${filteredTop().length})`) + '\n' + filteredTop().map((t) => `• ${t.project ? t.project + ': ' : ''}${plain(t.title)}${t.metric ? '\n   ' + plain(t.metric) : ''}${t.text ? '\n' + t.text : ''}`).join('\n\n');
   if (S.tab === 'wip') return head(`شغّال عليه دلوقتي (${M.wip.length})`) + '\n' + M.wip.slice().sort((a, b) => b.last.localeCompare(a.last)).map((e) => `${em(e.status)}${plain(e.title)}${e.statusText ? ' — ' + e.statusText : ''}${e.summary ? '\n   ' + plain(e.summary) : ''}`).join('\n');
   const rg = range();
   const span = rg[0] || rg[1] ? fRange(rg[0] || M.START, rg[1] || TODAY) : `من ${fDMY(M.START)} لحد النهارده`;
