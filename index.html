@@ -708,7 +708,83 @@ function scopeData(data, company) {
 
 
 /* ================= OVER TIME (overtime.mjs, inlined by build.mjs) ================= */
-/*__WORKLOG_OVERTIME__*/
+// OVER TIME = any work outside 9:00–17:00, every day of the week. One source of truth for the rule:
+//   - sessions.mjs uses it to pick what each machine records;
+//   - the page (template.html) uses it to turn sessions + commits + log edits into days, hours and reasons.
+// build.mjs inlines this file into the page with `export` stripped — keep it plain, import-free browser JS.
+
+/** Minutes of the day, Cairo time. `cut`: before 4:00 belongs to the evening before (same boundary as attendance in Dolphin). */
+const OT = { from: 540, to: 1020, cut: 240, gap: 60 };
+const isOvertime = (min) => min < OT.from || min >= OT.to;
+
+/** Wall date + minute ⇒ the working day it belongs to, and its minute on that day's axis (240…1679). */
+function overtimeDay(date, min) {
+  if (min >= OT.cut) return [date, min];
+  const [y, m, d] = date.split('-').map(Number);
+  return [new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10), min + 1440];
+}
+
+/**
+ * Hours come from my own messages. A commit or a log edit stretches the time only within an hour of my last message,
+ * so what Claude finished by itself later is listed but not counted. Where a machine has no recorded sessions
+ * (before `since`, when old transcripts were already gone) commits are the only trace, so they count as presence.
+ *   src     = { hosts: [{ since, repos, sessions: [[id, repo, title, { date: [min…] }]] }], edits: [[date, min, text]] }
+ *   commits = [{ repo, date, min, ref }]
+ * Returns Map(day ⇒ { date, total, blocks: [[a, b]], sessions, commits, edits }), only days with something out of hours.
+ */
+function computeOvertime(src, commits) {
+  const days = new Map();
+  const at = (date, min) => {
+    const [d, x] = overtimeDay(date, min);
+    if (!days.has(d)) days.set(d, { date: d, events: [], sessions: new Map(), commits: [], edits: [] });
+    return [days.get(d), x];
+  };
+  const hosts = (src && src.hosts) || [];
+  for (const h of hosts) for (const [id, repo, title, byDate] of h.sessions) {
+    for (const [date, mins] of Object.entries(byDate)) for (const min of mins) {
+      const [D, x] = at(date, min);
+      D.events.push({ x, mine: true });
+      if (!isOvertime(x % 1440)) continue;
+      const s = D.sessions.get(id) || { id, repo, title, from: x, to: x };
+      s.from = Math.min(s.from, x); s.to = Math.max(s.to, x);
+      D.sessions.set(id, s);
+    }
+  }
+  const covered = (repo, date) => hosts.some((h) => date >= h.since && h.repos.includes(repo));
+  for (const c of commits) {
+    const [D, x] = at(c.date, c.min);
+    D.events.push({ x, mine: !covered(c.repo, c.date) });
+    if (isOvertime(x % 1440)) D.commits.push({ x, ref: c.ref });
+  }
+  for (const [date, min, text] of (src && src.edits) || []) {
+    const [D, x] = at(date, min);
+    D.events.push({ x, mine: false });
+    D.edits.push({ x, date, text });
+  }
+  const out = new Map();
+  for (const D of [...days.values()].sort((a, b) => a.date.localeCompare(b.date))) {
+    if (!D.sessions.size && !D.commits.length && !D.edits.length) continue;
+    const runs = []; let cur = null;
+    for (const e of D.events.sort((a, b) => a.x - b.x || b.mine - a.mine)) {
+      if (e.mine) {
+        if (cur && e.x - cur.to <= OT.gap) { cur.to = e.x; cur.last = e.x; } else runs.push(cur = { from: e.x, to: e.x, last: e.x });
+      } else if (cur && e.x - cur.last <= OT.gap) cur.to = e.x;
+    }
+    const blocks = [];
+    for (const r of runs) for (const [lo, hi] of [[OT.cut, OT.from], [OT.to, OT.cut + 1440]]) {
+      const a = Math.max(r.from, lo), b = Math.min(r.to, hi);
+      if (a < b || (a === b && a < hi && r.from === r.to)) blocks.push([a, b]);
+    }
+    const inBlock = (x) => blocks.some(([a, b]) => x >= a && x <= b);
+    for (const c of D.commits) c.alone = !inBlock(c.x);
+    out.set(D.date, {
+      date: D.date, blocks, total: blocks.reduce((n, [a, b]) => n + b - a, 0),
+      sessions: [...D.sessions.values()].sort((a, b) => a.from - b.from), commits: D.commits.sort((a, b) => a.x - b.x), edits: D.edits,
+    });
+  }
+  return out;
+}
+
 const COMPANY_OPTS = [{ id: 'all', name: 'الكل' }, ...COMPANIES];
 const companyName = (id) => (COMPANIES.find((c) => c.id === id) || {}).name || '';
 let BASE = null; // الداتا زي ما اتفتحت — الموديل بيتبني من نسخة مقصوصة منها لما الشركة تتغيّر
