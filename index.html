@@ -355,7 +355,7 @@ footer p { margin: .15rem 0; }
         <input class="field" id="q" type="search" placeholder="دوّر…" autocomplete="off" enterkeyhint="search">
         <button class="clear" id="q-clear" type="button" aria-label="امسح البحث">✕</button>
       </label>
-      <button class="btn ot-btn" id="ot" type="button" aria-pressed="false" title="الشغل قبل 9 الصبح أو بعد 5 العصر" hidden>OVER TIME</button>
+      <button class="btn ot-btn" id="ot" type="button" aria-pressed="false" title="الشغل قبل 9 الصبح أو بعد 5 العصر، ويوم الجمعة كله" hidden>OVER TIME</button>
       <label><span class="sr">الفترة</span>
         <select class="field" id="period">
           <option value="all">كل الفترة</option>
@@ -455,7 +455,7 @@ function dayName(d) { return d === TODAY ? 'النهارده' : d === addDays(TO
 // عدّ عربي: 1 مفرد · 2 مثنى · 3–10 جمع · 11+ مفرد
 const NOUNS = {
   item: ['بند واحد', 'بندين', 'بنود', 'بند'], day: ['يوم واحد', 'يومين', 'أيام', 'يوم'],
-  entry: ['إنجاز واحد', 'إنجازين', 'إنجازات', 'إنجاز'], commit: ['كوميت واحد', 'كوميتين', 'كوميتات', 'كوميت'],
+  entry: ['إنجاز واحد', 'إنجازين', 'إنجازات', 'إنجاز'], commit: ['كوميت واحد', 'كوميتين', 'كوميتات', 'كوميت'], push: ['رفعة واحدة', 'رفعتين', 'رفعات', 'رفعة'],
   row: ['سطر واحد', 'سطرين', 'سطور', 'سطر'], thing: ['حاجة واحدة', 'حاجتين', 'حاجات', 'حاجة'],
   min: ['دقيقة', 'دقيقتين', 'دقايق', 'دقيقة'], hour: ['ساعة', 'ساعتين', 'ساعات', 'ساعة'],
 };
@@ -700,7 +700,7 @@ function scopeData(data, company) {
   }
   const repos = ((data.git && data.git.repos) || []).filter((r) => (REPO_COMPANY[r.key] || 'digitics') === company);
   const ot = data.overtime && {
-    hosts: data.overtime.hosts.map((h) => ({ ...h, repos: h.repos.filter((r) => (REPO_COMPANY[r] || 'digitics') === company), sessions: h.sessions.filter(([, repo, title]) => (REPO_COMPANY[repo] || companyOfText(title)) === company) })),
+    hosts: data.overtime.hosts.map((h) => ({ ...h, repos: h.repos.filter((r) => (REPO_COMPANY[r] || 'digitics') === company), sessions: h.sessions.filter(([, repo, title]) => (REPO_COMPANY[repo] || companyOfText(title)) === company), pushes: (h.pushes || []).filter(([repo]) => (REPO_COMPANY[repo] || 'digitics') === company) })),
     edits: data.overtime.edits.filter(([, , text]) => companyOfText(text) === company),
   };
   return { ...data, ...(ot ? { overtime: ot } : {}), scope: company, sources: { achievements: { ...a, text: ach }, daily: { ...d, text: daily } }, git: { ...(data.git || {}), repos } };
@@ -708,14 +708,14 @@ function scopeData(data, company) {
 
 
 /* ================= OVER TIME (overtime.mjs, inlined by build.mjs) ================= */
-// OVER TIME = any work outside 9:00–17:00, every day of the week. One source of truth for the rule:
+// OVER TIME = any work outside 9:00–17:00, and all of Friday (the day off). One source of truth for the rule:
 //   - sessions.mjs uses it to pick what each machine records;
 //   - the page (template.html) uses it to turn sessions + commits + log edits into days, hours and reasons.
 // build.mjs inlines this file into the page with `export` stripped — keep it plain, import-free browser JS.
 
 /** Minutes of the day, Cairo time. `cut`: before 4:00 belongs to the evening before (same boundary as attendance in Dolphin). */
-const OT = { from: 540, to: 1020, cut: 240, gap: 60 };
-const isOvertime = (min) => min < OT.from || min >= OT.to;
+const OT = { from: 540, to: 1020, cut: 240, gap: 60, dayOff: 5 };
+const isDayOff = (date) => new Date(date + 'T00:00:00Z').getUTCDay() === OT.dayOff;
 
 /** Wall date + minute ⇒ the working day it belongs to, and its minute on that day's axis (240…1679). */
 function overtimeDay(date, min) {
@@ -723,20 +723,25 @@ function overtimeDay(date, min) {
   const [y, m, d] = date.split('-').map(Number);
   return [new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10), min + 1440];
 }
+function isOvertime(date, min) {
+  const [d, x] = overtimeDay(date, min);
+  return x < OT.from || x >= OT.to || isDayOff(d);
+}
 
 /**
- * Hours come from my own messages. A commit or a log edit stretches the time only within an hour of my last message,
+ * Hours come from my own messages. A commit, a push or a log edit stretches the time only within an hour of my last message,
  * so what Claude finished by itself later is listed but not counted. Where a machine has no recorded sessions
- * (before `since`, when old transcripts were already gone) commits are the only trace, so they count as presence.
- *   src     = { hosts: [{ since, repos, sessions: [[id, repo, title, { date: [min…] }]] }], edits: [[date, min, text]] }
+ * (before `since`, when old transcripts were already gone) commits and pushes are the only trace, so they count as presence.
+ *   src     = { hosts: [{ since, repos, sessions: [[id, repo, title, { date: [min…] }]],
+ *               pushes: [[repo, date, min, branch, sha]] }], edits: [[date, min, text]] }
  *   commits = [{ repo, date, min, ref }]
- * Returns Map(day ⇒ { date, total, blocks: [[a, b]], sessions, commits, edits }), only days with something out of hours.
+ * Returns Map(day ⇒ { date, total, blocks: [[a, b]], sessions, commits, pushes, edits }), only days with something out of hours.
  */
 function computeOvertime(src, commits) {
   const days = new Map();
   const at = (date, min) => {
     const [d, x] = overtimeDay(date, min);
-    if (!days.has(d)) days.set(d, { date: d, events: [], sessions: new Map(), commits: [], edits: [] });
+    if (!days.has(d)) days.set(d, { date: d, events: [], sessions: new Map(), commits: [], pushes: [], edits: [] });
     return [days.get(d), x];
   };
   const hosts = (src && src.hosts) || [];
@@ -744,7 +749,7 @@ function computeOvertime(src, commits) {
     for (const [date, mins] of Object.entries(byDate)) for (const min of mins) {
       const [D, x] = at(date, min);
       D.events.push({ x, mine: true });
-      if (!isOvertime(x % 1440)) continue;
+      if (!isOvertime(D.date, x)) continue;
       const s = D.sessions.get(id) || { id, repo, title, from: x, to: x };
       s.from = Math.min(s.from, x); s.to = Math.max(s.to, x);
       D.sessions.set(id, s);
@@ -754,7 +759,12 @@ function computeOvertime(src, commits) {
   for (const c of commits) {
     const [D, x] = at(c.date, c.min);
     D.events.push({ x, mine: !covered(c.repo, c.date) });
-    if (isOvertime(x % 1440)) D.commits.push({ x, ref: c.ref });
+    if (isOvertime(D.date, x)) D.commits.push({ x, ref: c.ref });
+  }
+  for (const h of hosts) for (const [repo, date, min, branch, sha] of h.pushes || []) {
+    const [D, x] = at(date, min);
+    D.events.push({ x, mine: !covered(repo, date) });
+    if (isOvertime(D.date, x) && !D.pushes.some((p) => p.sha === sha && p.branch === branch)) D.pushes.push({ x, repo, branch, sha });
   }
   for (const [date, min, text] of (src && src.edits) || []) {
     const [D, x] = at(date, min);
@@ -763,23 +773,23 @@ function computeOvertime(src, commits) {
   }
   const out = new Map();
   for (const D of [...days.values()].sort((a, b) => a.date.localeCompare(b.date))) {
-    if (!D.sessions.size && !D.commits.length && !D.edits.length) continue;
+    if (!D.sessions.size && !D.commits.length && !D.pushes.length && !D.edits.length) continue;
     const runs = []; let cur = null;
     for (const e of D.events.sort((a, b) => a.x - b.x || b.mine - a.mine)) {
       if (e.mine) {
         if (cur && e.x - cur.to <= OT.gap) { cur.to = e.x; cur.last = e.x; } else runs.push(cur = { from: e.x, to: e.x, last: e.x });
       } else if (cur && e.x - cur.last <= OT.gap) cur.to = e.x;
     }
-    const blocks = [];
-    for (const r of runs) for (const [lo, hi] of [[OT.cut, OT.from], [OT.to, OT.cut + 1440]]) {
+    const blocks = [], windows = isDayOff(D.date) ? [[OT.cut, OT.cut + 1440]] : [[OT.cut, OT.from], [OT.to, OT.cut + 1440]];
+    for (const r of runs) for (const [lo, hi] of windows) {
       const a = Math.max(r.from, lo), b = Math.min(r.to, hi);
       if (a < b || (a === b && a < hi && r.from === r.to)) blocks.push([a, b]);
     }
     const inBlock = (x) => blocks.some(([a, b]) => x >= a && x <= b);
-    for (const c of D.commits) c.alone = !inBlock(c.x);
+    for (const c of [...D.commits, ...D.pushes]) c.alone = !inBlock(c.x);
     out.set(D.date, {
       date: D.date, blocks, total: blocks.reduce((n, [a, b]) => n + b - a, 0),
-      sessions: [...D.sessions.values()].sort((a, b) => a.from - b.from), commits: D.commits.sort((a, b) => a.x - b.x), edits: D.edits,
+      sessions: [...D.sessions.values()].sort((a, b) => a.from - b.from), commits: D.commits.sort((a, b) => a.x - b.x), pushes: D.pushes.sort((a, b) => a.x - b.x), edits: D.edits,
     });
   }
   return out;
@@ -986,10 +996,11 @@ function buildOvertime(DATA, dayMap, START) {
       if (best && top >= .5) found.add(best);
     }
     D.items = [...found];
-    const xs = [...D.sessions.flatMap((s) => [s.from, s.to]), ...D.commits.map((c) => c.x), ...D.edits.map((e) => e.x)].sort((a, b) => a - b);
+    for (const p of D.pushes) { p.ref = COMMITS.get(p.sha); const c = D.commits.find((c) => c.ref === p.ref); if (c && p.ref) { c.pushed ??= p.x; p.shown = true; } }
+    const xs = [...D.sessions.flatMap((s) => [s.from, s.to]), ...D.commits.map((c) => c.x), ...D.pushes.map((p) => p.x), ...D.edits.map((e) => e.x)].sort((a, b) => a - b);
     const span = ([a, b]) => (a >= 1440 ? 'بعد نص الليل ' : '') + (a === b ? fMin(a) : `${fMin(a)} – ${fMin(b)}`);
     D.at = (D.blocks.length ? D.blocks : [[xs[0], xs[xs.length - 1]]]).map(span).join(' · ');
-    D.hay = norm([...D.items.map((i) => i.text), ...D.sessions.map((s) => s.title), ...D.commits.map((c) => c.ref.subject)].join(' '));
+    D.hay = norm([...D.items.map((i) => i.text), ...D.sessions.map((s) => s.title), ...D.commits.map((c) => c.ref.subject), ...D.pushes.map((p) => (p.ref ? p.ref.subject : ''))].join(' '));
   }
   return new Map(days.reverse().map((d) => [d.date, d]));
 }
@@ -1198,16 +1209,21 @@ const otTotal = (days) => days.reduce((n, d) => n + d.total, 0);
 const otSize = (days) => `${fDur(otTotal(days))} في ${count(days.length, 'day')}`;
 function renderOvertime() {
   const days = filteredOvertime(); let html = '', month = '';
-  if (days.length) html = '<p class="ot-note">الشغل قبل 9 الصبح أو بعد 5 العصر. الوقت تقريبي من رسايلي لكلود والكوميتات، وأي وقفة أكتر من ساعة مش محسوبة.</p>';
+  if (days.length) html = '<p class="ot-note">الشغل قبل 9 الصبح أو بعد 5 العصر، ويوم الجمعة كله. الوقت تقريبي من رسايلي لكلود والكوميتات والرفع، وأي وقفة أكتر من ساعة مش محسوبة.</p>';
   for (const d of days) {
     const mk = d.date.slice(0, 7);
     if (mk !== month) { month = mk; html += `<h2 class="month">${FMT.my.format(fromISO(d.date))}<span class="n">${otSize(days.filter((x) => x.date.startsWith(mk)))}</span></h2>`; }
-    const commits = d.commits.map((c, i) => commitLi(c.ref, i, null, `<span class="x">${fMin(c.x)}</span>`).replace('</li>', c.alone ? '<span class="x">مش محسوب في الوقت</span></li>' : '</li>')).join('');
+    const rows = [...d.commits, ...d.pushes.filter((p) => !p.shown).map((p) => ({ ...p, push: true }))].sort((a, b) => a.x - b.x);
+    const commits = rows.map((c, i) => {
+      const at = `<span class="x">${fMin(c.x)}${c.push ? ' · رفع' : ''}</span>`, end = [c.pushed != null ? `اترفع ${fMin(c.pushed)}` : '', c.alone ? 'مش محسوب في الوقت' : ''].filter(Boolean).map((t) => `<span class="x">${t}</span>`).join('') + '</li>';
+      return c.ref ? commitLi(c.ref, i, null, at).replace('</li>', end) : `<li>${at}<span class="s" dir="auto">${esc(c.branch)}</span>${end}`;
+    }).join('');
+    const size = [d.commits.length ? count(d.commits.length, 'commit') : '', d.pushes.length ? count(d.pushes.length, 'push') : ''].filter(Boolean).join(' · ');
     html += `<article class="entry" id="o-${d.date}" style="padding-block:.9rem">
       <div class="ot-top"><button type="button" class="linkish" data-day-go="${d.date}" style="font-weight:600;color:var(--ink)">${fWD(d.date)} ${fDM(d.date)}</button>${d.total ? `<b>${fDur(d.total)}</b>` : ''}<span class="at">${d.at}</span></div>
       ${d.items.length ? `<ul class="items">${d.items.map((it) => itemLi(it, 'o' + d.date)).join('')}</ul>` : ''}
       ${d.sessions.length ? `<ul class="ot-ses" aria-label="السيشنات">${d.sessions.map((s) => `<li><span class="at">${s.from === s.to ? fMin(s.from) : `${fMin(s.from)} – ${fMin(s.to)}`}</span><span class="s">${esc(s.title || 'سيشن')}</span></li>`).join('')}</ul>` : ''}
-      ${commits ? `<details class="fold" ${d.items.length || d.sessions.length ? '' : 'open'}><summary>${ICON.chev}${count(d.commits.length, 'commit')}</summary><ul class="commit-list">${commits}</ul></details>` : ''}
+      ${commits ? `<details class="fold" ${d.items.length || d.sessions.length ? '' : 'open'}><summary>${ICON.chev}${size}</summary><ul class="commit-list">${commits}</ul></details>` : ''}
     </article>`;
   }
   const v = $('#v-days'); v.innerHTML = html || emptyState('مفيش OVER TIME بالفلتر ده.'); highlight(v);
@@ -1389,7 +1405,7 @@ function summaryText() {
     return head(`أوفر تايم — ${span}`) + `الإجمالي: ${otSize(days)}\n\n` + days.map((d) => {
       const short = (t) => { const s = t.split(' — ')[0]; return s.length >= 25 ? s : t; }; // العنوان من غير الشرح
       const why = [...d.items.map((i) => em(i.status) + short(plain(i.text))), ...d.sessions.filter((s) => s.title).map((s) => `• ${s.title}`)];
-      if (!why.length) { const cs = d.commits.map((c) => '• ' + c.ref.subject.replace(/^\w+(\([^)]*\))?!?:\s*/, '')); why.push(...cs.slice(0, 6), ...(cs.length > 6 ? [`• و${count(cs.length - 6, 'commit')} كمان`] : [])); }
+      if (!why.length) { const cs = uniq([...d.commits, ...d.pushes].filter((c) => c.ref).map((c) => '• ' + c.ref.subject.replace(/^\w+(\([^)]*\))?!?:\s*/, ''))); why.push(...cs.slice(0, 6), ...(cs.length > 6 ? [`• و${count(cs.length - 6, 'commit')} كمان`] : [])); }
       return `${fWD(d.date)} ${fDM(d.date)} — ${d.total ? fDur(d.total) + ' ' : ''}(${d.at})\n` + why.join('\n');
     }).join('\n\n');
   }
