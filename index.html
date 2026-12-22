@@ -91,6 +91,18 @@ mark { background: var(--mark); color: inherit; border-radius: 1px; }
 .seg button + button { border-inline-start: 1px solid var(--line); }
 .seg button:hover { background: var(--hover); color: var(--ink); }
 .seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+/* OVER TIME: فلتر شغّال/مقفول */
+.ot-btn { min-block-size: var(--tap); }
+.ot-btn[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.ot-note { margin: .75rem 0 0; color: var(--ink-3); font-size: .9375rem; max-inline-size: 46rem; }
+.month { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .75rem; margin: 1.75rem 0 .25rem; font-size: 1.25rem; }
+.month .n { color: var(--ink-3); font-size: .9375rem; font-weight: 500; }
+.ot-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .75rem; margin-block-end: .35rem; }
+.ot-top b { font-weight: 700; } .ot-top .at { color: var(--ink-3); font-size: .875rem; }
+.ot-ses { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; gap: .25rem; color: var(--ink-2); font-size: .9375rem; }
+.ot-ses li { display: flex; flex-wrap: wrap; gap: 0 .6rem; align-items: baseline; }
+.ot-ses .at { color: var(--ink-3); font-size: .8125rem; white-space: nowrap; }
+.ot-ses .s { min-inline-size: 0; flex: 1 1 12rem; overflow-wrap: anywhere; }
 .dates { display: none; gap: .5rem; align-items: center; }
 .dates.on { display: inline-flex; }
 .dates .field { inline-size: 10.5rem; }
@@ -111,7 +123,7 @@ mark { background: var(--mark); color: inherit; border-radius: 1px; }
   .btn .lg { display: none; } .btn .sm { display: inline; }
   .filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .filters > label > .field { inline-size: 100%; }
-  .search, .dates, #proj-wrap, .seg { grid-column: 1 / -1; }
+  .search, .dates, #proj-wrap, #status-wrap.wide, .seg { grid-column: 1 / -1; }
   .seg button { flex: 1; }
   .dates.on { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
   .dates .field { inline-size: 100%; }
@@ -343,6 +355,7 @@ footer p { margin: .15rem 0; }
         <input class="field" id="q" type="search" placeholder="دوّر…" autocomplete="off" enterkeyhint="search">
         <button class="clear" id="q-clear" type="button" aria-label="امسح البحث">✕</button>
       </label>
+      <button class="btn ot-btn" id="ot" type="button" aria-pressed="false" title="الشغل قبل 9 الصبح أو بعد 5 العصر" hidden>OVER TIME</button>
       <label><span class="sr">الفترة</span>
         <select class="field" id="period">
           <option value="all">كل الفترة</option>
@@ -430,6 +443,8 @@ const FMT = {
 const fDM = (s) => FMT.dm.format(fromISO(s));
 const fDMY = (s) => FMT.dmy.format(fromISO(s));
 const fWD = (s) => FMT.wd.format(fromISO(s));
+const fMin = (x) => FMT.t.format(new Date(2000, 0, 1, Math.floor(x / 60) % 24, x % 60)); // دقيقة من اليوم ⇐ «5:06 م»
+const fDur = (n) => [n >= 60 ? count(Math.floor(n / 60), 'hour') : '', n % 60 || !n ? count(n % 60, 'min') : ''].filter(Boolean).join(' و');
 function fRange(a, b) {
   if (!b || a === b) return fDM(a);
   const A = fromISO(a), B = fromISO(b);
@@ -684,7 +699,90 @@ function scopeData(data, company) {
     if (start) ach = ach.replace(/^>.*\d{4}-\d{2}-\d{2}.*$/m, `> ملف بكل اللي اتعمل في مجسّم من أول يوم (${start}).`);
   }
   const repos = ((data.git && data.git.repos) || []).filter((r) => (REPO_COMPANY[r.key] || 'digitics') === company);
-  return { ...data, scope: company, sources: { achievements: { ...a, text: ach }, daily: { ...d, text: daily } }, git: { ...(data.git || {}), repos } };
+  const ot = data.overtime && {
+    hosts: data.overtime.hosts.map((h) => ({ ...h, repos: h.repos.filter((r) => (REPO_COMPANY[r] || 'digitics') === company), sessions: h.sessions.filter(([, repo, title]) => (REPO_COMPANY[repo] || companyOfText(title)) === company) })),
+    edits: data.overtime.edits.filter(([, , text]) => companyOfText(text) === company),
+  };
+  return { ...data, ...(ot ? { overtime: ot } : {}), scope: company, sources: { achievements: { ...a, text: ach }, daily: { ...d, text: daily } }, git: { ...(data.git || {}), repos } };
+}
+
+
+/* ================= OVER TIME (overtime.mjs, inlined by build.mjs) ================= */
+// OVER TIME = any work outside 9:00–17:00, every day of the week. One source of truth for the rule:
+//   - sessions.mjs uses it to pick what each machine records;
+//   - the page (template.html) uses it to turn sessions + commits + log edits into days, hours and reasons.
+// build.mjs inlines this file into the page with `export` stripped — keep it plain, import-free browser JS.
+
+/** Minutes of the day, Cairo time. `cut`: before 4:00 belongs to the evening before (same boundary as attendance in Dolphin). */
+const OT = { from: 540, to: 1020, cut: 240, gap: 60 };
+const isOvertime = (min) => min < OT.from || min >= OT.to;
+
+/** Wall date + minute ⇒ the working day it belongs to, and its minute on that day's axis (240…1679). */
+function overtimeDay(date, min) {
+  if (min >= OT.cut) return [date, min];
+  const [y, m, d] = date.split('-').map(Number);
+  return [new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10), min + 1440];
+}
+
+/**
+ * Hours come from my own messages. A commit or a log edit stretches the time only within an hour of my last message,
+ * so what Claude finished by itself later is listed but not counted. Where a machine has no recorded sessions
+ * (before `since`, when old transcripts were already gone) commits are the only trace, so they count as presence.
+ *   src     = { hosts: [{ since, repos, sessions: [[id, repo, title, { date: [min…] }]] }], edits: [[date, min, text]] }
+ *   commits = [{ repo, date, min, ref }]
+ * Returns Map(day ⇒ { date, total, blocks: [[a, b]], sessions, commits, edits }), only days with something out of hours.
+ */
+function computeOvertime(src, commits) {
+  const days = new Map();
+  const at = (date, min) => {
+    const [d, x] = overtimeDay(date, min);
+    if (!days.has(d)) days.set(d, { date: d, events: [], sessions: new Map(), commits: [], edits: [] });
+    return [days.get(d), x];
+  };
+  const hosts = (src && src.hosts) || [];
+  for (const h of hosts) for (const [id, repo, title, byDate] of h.sessions) {
+    for (const [date, mins] of Object.entries(byDate)) for (const min of mins) {
+      const [D, x] = at(date, min);
+      D.events.push({ x, mine: true });
+      if (!isOvertime(x % 1440)) continue;
+      const s = D.sessions.get(id) || { id, repo, title, from: x, to: x };
+      s.from = Math.min(s.from, x); s.to = Math.max(s.to, x);
+      D.sessions.set(id, s);
+    }
+  }
+  const covered = (repo, date) => hosts.some((h) => date >= h.since && h.repos.includes(repo));
+  for (const c of commits) {
+    const [D, x] = at(c.date, c.min);
+    D.events.push({ x, mine: !covered(c.repo, c.date) });
+    if (isOvertime(x % 1440)) D.commits.push({ x, ref: c.ref });
+  }
+  for (const [date, min, text] of (src && src.edits) || []) {
+    const [D, x] = at(date, min);
+    D.events.push({ x, mine: false });
+    D.edits.push({ x, date, text });
+  }
+  const out = new Map();
+  for (const D of [...days.values()].sort((a, b) => a.date.localeCompare(b.date))) {
+    if (!D.sessions.size && !D.commits.length && !D.edits.length) continue;
+    const runs = []; let cur = null;
+    for (const e of D.events.sort((a, b) => a.x - b.x || b.mine - a.mine)) {
+      if (e.mine) {
+        if (cur && e.x - cur.to <= OT.gap) { cur.to = e.x; cur.last = e.x; } else runs.push(cur = { from: e.x, to: e.x, last: e.x });
+      } else if (cur && e.x - cur.last <= OT.gap) cur.to = e.x;
+    }
+    const blocks = [];
+    for (const r of runs) for (const [lo, hi] of [[OT.cut, OT.from], [OT.to, OT.cut + 1440]]) {
+      const a = Math.max(r.from, lo), b = Math.min(r.to, hi);
+      if (a < b || (a === b && a < hi && r.from === r.to)) blocks.push([a, b]);
+    }
+    const inBlock = (x) => blocks.some(([a, b]) => x >= a && x <= b);
+    for (const c of D.commits) c.alone = !inBlock(c.x);
+    out.set(D.date, {
+      date: D.date, blocks, total: blocks.reduce((n, [a, b]) => n + b - a, 0),
+      sessions: [...D.sessions.values()].sort((a, b) => a.from - b.from), commits: D.commits.sort((a, b) => a.x - b.x), edits: D.edits,
+    });
+  }
+  return out;
 }
 
 const COMPANY_OPTS = [{ id: 'all', name: 'الكل' }, ...COMPANIES];
@@ -841,7 +939,7 @@ function buildModel(DATA, version) {
   TODAY = toISO(new Date());
   const repos = (DATA.git && DATA.git.repos) || [];
   COMMITS = new Map();
-  for (const r of repos) for (const c of r.commits || []) COMMITS.set(c[0].slice(0, 7), { full: c[0], date: c[1].slice(0, 10), subject: c[2], main: !!c[3], files: c[4], ins: c[5], del: c[6], repo: r });
+  for (const r of repos) for (const c of r.commits || []) COMMITS.set(c[0].slice(0, 7), { full: c[0], date: c[1].slice(0, 10), min: +c[1].slice(11, 13) * 60 + +c[1].slice(14, 16), subject: c[2], main: !!c[3], files: c[4], ins: c[5], del: c[6], repo: r });
   HAS_GIT = repos.some((r) => r.commits && r.commits.length);
   const byKey = Object.fromEntries(repos.map((r) => [r.key, r]));
   if (byKey.dolphin) DOLPHIN_WEB = byKey.dolphin.web;
@@ -862,7 +960,7 @@ function buildModel(DATA, version) {
   for (const e of A.entries) for (const d of e.dates) { if (!entriesByDay.has(d)) entriesByDay.set(d, []); entriesByDay.get(d).push(e); }
   const dayMap = new Map(DAILY.days.map((d) => [d.date, d]));
   for (const d of DAILY.days) for (const it of d.items) {
-    it.html = inline(it.text, { web: DOLPHIN_WEB }); it.hay = norm(it.text);
+    it.html = inline(it.text, { web: DOLPHIN_WEB }); it.hay = norm(it.text); it.words = keyWords(it.text);
     it.entry = matchEntry(it.text, d.date, entriesByDay);
   }
   const index = A.index.map((r, i) => {
@@ -870,7 +968,30 @@ function buildModel(DATA, version) {
     return { ...r, id: i, from: s[0] || null, to: s[s.length - 1] || null, hay: norm(r.name + ' ' + r.period + ' ' + r.size) };
   });
   const workDays = [...new Set([...DAILY.days.filter((d) => d.items.length).map((d) => d.date), ...byDay.keys()])].filter((d) => d >= START && d <= TODAY).sort();
-  return { DATA, version, A, top: A.top, done, wip, DAILY, START, byDay, entriesByDay, dayMap, index, workDays, repos };
+  const ot = buildOvertime(DATA, dayMap, START);
+  return { DATA, version, A, ot, top: A.top, done, wip, DAILY, START, byDay, entriesByDay, dayMap, index, workDays, repos };
+}
+/** أيام الأوفر تايم الأحدث فوق، ومع كل يوم بنود السجل اللي اتكتبت أو اتغيّرت برّه المواعيد (بنصّها وحالتها دلوقتي). */
+function buildOvertime(DATA, dayMap, START) {
+  if (typeof computeOvertime !== 'function' || !DATA.overtime) return new Map(); // جهاز لسه بيبني بسكربت قديم
+  const days = [...computeOvertime(DATA.overtime, [...COMMITS.values()].map((c) => ({ repo: c.repo.key, date: c.date, min: c.min, ref: c }))).values()].filter((d) => d.date >= START && d.date <= TODAY);
+  for (const D of days) {
+    const found = new Set();
+    for (const e of D.edits) {
+      const w = keyWords(e.text); let best = null, top = 0;
+      for (const it of uniq([e.date, D.date]).flatMap((d) => dayMap.get(d)?.items || [])) {
+        const hit = w.filter((x) => it.words.includes(x)).length, score = hit / Math.max(1, Math.min(w.length, it.words.length));
+        if (hit >= 2 && score > top) { best = it; top = score; }
+      }
+      if (best && top >= .5) found.add(best);
+    }
+    D.items = [...found];
+    const xs = [...D.sessions.flatMap((s) => [s.from, s.to]), ...D.commits.map((c) => c.x), ...D.edits.map((e) => e.x)].sort((a, b) => a - b);
+    const span = ([a, b]) => (a >= 1440 ? 'بعد نص الليل ' : '') + (a === b ? fMin(a) : `${fMin(a)} – ${fMin(b)}`);
+    D.at = (D.blocks.length ? D.blocks : [[xs[0], xs[xs.length - 1]]]).map(span).join(' · ');
+    D.hay = norm([...D.items.map((i) => i.text), ...D.sessions.map((s) => s.title), ...D.commits.map((c) => c.ref.subject)].join(' '));
+  }
+  return new Map(days.reverse().map((d) => [d.date, d]));
 }
 function matchEntry(text, date, entriesByDay) {
   const cands = entriesByDay.get(date) || [];
@@ -894,16 +1015,16 @@ const TABS = [
   { id: 'done', label: 'الإنجازات' },
   { id: 'stats', label: 'الأرقام' },
 ];
-const S = { tab: 'today', day: null, period: 'all', from: '', to: '', status: 'all', project: 'all', q: '', company: 'all' };
+const S = { tab: 'today', day: null, period: 'all', from: '', to: '', status: 'all', project: 'all', q: '', company: 'all', ot: false };
 { const c = store.get('company'); if (COMPANY_OPTS.some((o) => o.id === c)) S.company = c; }
 function readHash() {
   const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
   const [tab, arg] = h.split('/');
-  if (TABS.some((t) => t.id === tab)) { S.tab = tab; S.day = tab === 'today' && /^\d{4}-\d{2}-\d{2}$/.test(arg || '') ? arg : null; return true; }
+  if (TABS.some((t) => t.id === tab)) { S.tab = tab; S.day = tab === 'today' && /^\d{4}-\d{2}-\d{2}$/.test(arg || '') ? arg : null; if (tab === 'days') S.ot = arg === 'overtime'; return true; }
   return false;
 }
 function writeHash() {
-  const h = '#' + S.tab + (S.tab === 'today' && S.day && S.day !== TODAY ? '/' + S.day : '');
+  const h = '#' + S.tab + (S.tab === 'today' && S.day && S.day !== TODAY ? '/' + S.day : '') + (S.tab === 'days' && S.ot ? '/overtime' : '');
   if (location.hash !== h) history.pushState(null, '', h);
 }
 function range() {
@@ -927,9 +1048,9 @@ function commitsHTML(hashes) {
   if (!cs.length) return '';
   return `<details class="fold"><summary>${ICON.chev}${count(cs.length, 'commit')}</summary><ul class="commit-list">${cs.map(commitLi).join('')}</ul></details>`;
 }
-function commitLi(c) {
+function commitLi(c, i, all, at = '') {
   const st = c.ins != null ? `<span class="x" dir="ltr">+${c.ins} −${c.del}</span>` : '';
-  return `<li><a class="hash" href="${esc(c.repo.web)}/commit/${c.full}" target="_blank" rel="noopener" dir="ltr">${c.full.slice(0, 7)}</a><span class="s" dir="auto">${esc(c.subject)}</span>${st}<span class="x">${esc(c.repo.name)}</span>${c.main ? '' : '<span class="x branch">على فرع</span>'}</li>`;
+  return `<li>${at}<a class="hash" href="${esc(c.repo.web)}/commit/${c.full}" target="_blank" rel="noopener" dir="ltr">${c.full.slice(0, 7)}</a><span class="s" dir="auto">${esc(c.subject)}</span>${st}<span class="x">${esc(c.repo.name)}</span>${c.main ? '' : '<span class="x branch">على فرع</span>'}</li>`;
 }
 function entryDetail(e) { // التفاصيل جوه أي حاجة بتتفتح
   return `${e.summary ? `<p>${inline(e.summary, e.ctx)}</p>` : ''}<div class="body">${e.html}</div>${commitsHTML(e.commits)}`;
@@ -1006,6 +1127,7 @@ function renderToday() {
   const stopped = items.filter((i) => i.status === 'stop');
   const commits = M.byDay.get(day) || [];
   const related = (M.entriesByDay.get(day) || []).filter((e) => !e.wip);
+  const ot = M.ot.get(day);
   let html = `<div class="day-switch">
       <button type="button" class="nav-btn" data-day-go="${prev || ''}" ${prev ? '' : 'disabled'} aria-label="اليوم اللي قبله">${ICON.back}${prev ? `<span>${fDM(prev)}</span>` : ''}</button>
       <div class="day-title"><h2>${todayHeading(day)}</h2><p>${fWD(day)} ${fDMY(day)}</p></div>
@@ -1015,7 +1137,7 @@ function renderToday() {
     const last = latestDay();
     html += `<div class="empty"><strong>${day === TODAY ? 'لسه مفيش حاجة اتسجّلت النهارده.' : 'مفيش شغل متسجّل اليوم ده.'}</strong>${last !== day ? `<button type="button" class="linkish" data-day-go="${last}">آخر يوم شغل: ${fWD(last)} ${fDM(last)}</button>` : ''}</div>`;
   } else {
-    html += `<p class="sum-line"><span><b>${done.length}</b>خلص</span>${moving.length ? `<span><b>${moving.length}</b>اتقدّم فيه</span>` : ''}${commits.length ? `<span><b>${commits.length}</b>كوميت</span>` : ''}</p>`;
+    html += `<p class="sum-line"><span><b>${done.length}</b>خلص</span>${moving.length ? `<span><b>${moving.length}</b>اتقدّم فيه</span>` : ''}${commits.length ? `<span><b>${commits.length}</b>كوميت</span>` : ''}${ot && ot.total ? `<button type="button" class="linkish" data-act="ot">${fDur(ot.total)} OVER TIME</button>` : ''}</p>`;
     if (done.length) html += `<section class="block"><h3>${stIcon('ok')}خلص</h3><ul class="items">${done.map((i) => itemLi(i, 't')).join('')}</ul></section>`;
     if (moving.length) html += `<section class="block"><h3>${stIcon('wip')}اتقدّم فيه ولسه</h3><ul class="items">${moving.map((i) => itemLi(i, 't')).join('')}</ul></section>`;
     if (stopped.length) html += `<section class="block"><h3>${stIcon('stop')}اتوقف</h3><ul class="items">${stopped.map((i) => itemLi(i, 't')).join('')}</ul></section>`;
@@ -1071,13 +1193,34 @@ function filteredDays() {
     return items.length || onlyCommits ? { date, items, commits } : null;
   }).filter(Boolean);
 }
+function filteredOvertime() { const rg = range(), ts = terms(S.q); return [...M.ot.values()].filter((d) => inRange(d.date, rg) && (!ts.length || matches(d.hay, ts))); }
+const otTotal = (days) => days.reduce((n, d) => n + d.total, 0);
+const otSize = (days) => `${fDur(otTotal(days))} في ${count(days.length, 'day')}`;
+function renderOvertime() {
+  const days = filteredOvertime(); let html = '', month = '';
+  if (days.length) html = '<p class="ot-note">الشغل قبل 9 الصبح أو بعد 5 العصر. الوقت تقريبي من رسايلي لكلود والكوميتات، وأي وقفة أكتر من ساعة مش محسوبة.</p>';
+  for (const d of days) {
+    const mk = d.date.slice(0, 7);
+    if (mk !== month) { month = mk; html += `<h2 class="month">${FMT.my.format(fromISO(d.date))}<span class="n">${otSize(days.filter((x) => x.date.startsWith(mk)))}</span></h2>`; }
+    const commits = d.commits.map((c, i) => commitLi(c.ref, i, null, `<span class="x">${fMin(c.x)}</span>`).replace('</li>', c.alone ? '<span class="x">مش محسوب في الوقت</span></li>' : '</li>')).join('');
+    html += `<article class="entry" id="o-${d.date}" style="padding-block:.9rem">
+      <div class="ot-top"><button type="button" class="linkish" data-day-go="${d.date}" style="font-weight:600;color:var(--ink)">${fWD(d.date)} ${fDM(d.date)}</button>${d.total ? `<b>${fDur(d.total)}</b>` : ''}<span class="at">${d.at}</span></div>
+      ${d.items.length ? `<ul class="items">${d.items.map((it) => itemLi(it, 'o' + d.date)).join('')}</ul>` : ''}
+      ${d.sessions.length ? `<ul class="ot-ses" aria-label="السيشنات">${d.sessions.map((s) => `<li><span class="at">${s.from === s.to ? fMin(s.from) : `${fMin(s.from)} – ${fMin(s.to)}`}</span><span class="s">${esc(s.title || 'سيشن')}</span></li>`).join('')}</ul>` : ''}
+      ${commits ? `<details class="fold" ${d.items.length || d.sessions.length ? '' : 'open'}><summary>${ICON.chev}${count(d.commits.length, 'commit')}</summary><ul class="commit-list">${commits}</ul></details>` : ''}
+    </article>`;
+  }
+  const v = $('#v-days'); v.innerHTML = html || emptyState('مفيش OVER TIME بالفلتر ده.'); highlight(v);
+  return days.length ? otSize(days) : '';
+}
 function renderDays() {
+  if (S.ot) return renderOvertime();
   const days = filteredDays();
   const nItems = days.reduce((n, d) => n + d.items.length, 0);
   let html = '', month = '';
   for (const d of days) {
     const mk = d.date.slice(0, 7);
-    if (mk !== month) { month = mk; html += `<h2 class="month" style="margin:1.75rem 0 .25rem;font-size:1.25rem">${FMT.my.format(fromISO(d.date))}</h2>`; }
+    if (mk !== month) { month = mk; html += `<h2 class="month">${FMT.my.format(fromISO(d.date))}</h2>`; }
     const rec = M.dayMap.get(d.date);
     const counts = [rec && rec.items.length ? count(rec.items.length, 'item') : '', d.commits.length ? count(d.commits.length, 'commit') : ''].filter(Boolean).join(' · ');
     html += `<article class="entry" id="d-${d.date}" style="padding-block:.9rem">
@@ -1180,7 +1323,13 @@ function render() {
   $('#company').innerHTML = both ? COMPANY_OPTS.map((c) => `<button type="button" data-company="${c.id}" aria-pressed="${S.company === c.id}">${esc(c.name)}</button>`).join('') : '';
   $('#search-wrap').hidden = S.tab === 'today';
   $('#filters').hidden = S.tab === 'today' && !both;
-  for (const id of ['#period', '#status-wrap']) $(id).closest('label').hidden = !filt;
+  if (!M.ot.size) S.ot = false;
+  const ot = S.tab === 'days' && S.ot;
+  $('#ot').hidden = S.tab !== 'days' || !M.ot.size;
+  $('#ot').setAttribute('aria-pressed', String(ot));
+  $('#period').closest('label').hidden = !filt;
+  $('#status-wrap').hidden = !filt || ot;
+  $('#status-wrap').classList.toggle('wide', !$('#ot').hidden);
   $('#dates').classList.toggle('on', filt && S.period === 'custom');
   $('#proj-wrap').hidden = S.tab !== 'done';
   const secs = M.A.sections.filter((s) => M.done.some((e) => e.sec === s));
@@ -1194,14 +1343,14 @@ function render() {
   $('#status').value = S.status;
   const r = { today: renderToday, top: renderTop, wip: renderWip, days: renderDays, done: renderDone, stats: renderStats }[S.tab]();
   lastResult = r;
-  const rg = range(), filtered = filt && (S.status !== 'all' || S.period !== 'all' || (S.tab === 'done' && S.project !== 'all')) || !!S.q;
+  const rg = range(), filtered = filt && (ot || S.status !== 'all' || S.period !== 'all' || (S.tab === 'done' && S.project !== 'all')) || !!S.q;
   $('#result').innerHTML = r ? `${esc(r)}${filt && (rg[0] || rg[1]) ? ` · ${fRange(rg[0] || M.START, rg[1] || TODAY)}` : ''}${filtered ? ' · <button type="button" class="linkish" data-act="reset">امسح الفلاتر</button>' : ''}` : '';
   const expandable = $$('[data-collapsible]', $('#v-' + S.tab)).length;
   $('#expand').hidden = !expandable;
   $('#expand').textContent = allOpen() ? 'اقفل الكل' : 'افتح الكل';
   $('#copy').innerHTML = `${ICON.copy}<span class="lg">انسخ الملخص</span><span class="sm">انسخ</span>`;
   $('#print').innerHTML = `${ICON.print}<span class="lg">اطبع / PDF</span><span class="sm">PDF</span>`;
-  $('#print-scope').textContent = [TABS.find((t) => t.id === S.tab).label, companyName(coNow()), S.tab === 'today' ? fDMY(S.day || TODAY) : '', filt && (rg[0] || rg[1]) ? fRange(rg[0] || M.START, rg[1] || TODAY) : '', S.q ? `«${S.q}»` : '', r].filter(Boolean).join(' · ');
+  $('#print-scope').textContent = [ot ? 'OVER TIME' : TABS.find((t) => t.id === S.tab).label, companyName(coNow()), S.tab === 'today' ? fDMY(S.day || TODAY) : '', filt && (rg[0] || rg[1]) ? fRange(rg[0] || M.START, rg[1] || TODAY) : '', S.q ? `«${S.q}»` : '', r].filter(Boolean).join(' · ');
 }
 function allOpen() { const cs = $$('[data-collapsible]', $('#v-' + S.tab)); return cs.length && cs.every((c) => !c.hidden); }
 function renderHeader() {
@@ -1235,6 +1384,15 @@ function summaryText() {
   if (S.tab === 'wip') return head(`شغّال عليه دلوقتي (${M.wip.length})`) + '\n' + M.wip.slice().sort((a, b) => b.last.localeCompare(a.last)).map((e) => `${em(e.status)}${plain(e.title)}${e.statusText ? ' — ' + e.statusText : ''}${e.summary ? '\n   ' + plain(e.summary) : ''}`).join('\n');
   const rg = range();
   const span = rg[0] || rg[1] ? fRange(rg[0] || M.START, rg[1] || TODAY) : `من ${fDMY(M.START)} لحد النهارده`;
+  if (S.tab === 'days' && S.ot) {
+    const days = filteredOvertime().reverse(); // للـHR: من أول الشهر لآخره
+    return head(`أوفر تايم — ${span}`) + `الإجمالي: ${otSize(days)}\n\n` + days.map((d) => {
+      const short = (t) => { const s = t.split(' — ')[0]; return s.length >= 25 ? s : t; }; // العنوان من غير الشرح
+      const why = [...d.items.map((i) => em(i.status) + short(plain(i.text))), ...d.sessions.filter((s) => s.title).map((s) => `• ${s.title}`)];
+      if (!why.length) { const cs = d.commits.map((c) => '• ' + c.ref.subject.replace(/^\w+(\([^)]*\))?!?:\s*/, '')); why.push(...cs.slice(0, 6), ...(cs.length > 6 ? [`• و${count(cs.length - 6, 'commit')} كمان`] : [])); }
+      return `${fWD(d.date)} ${fDM(d.date)} — ${d.total ? fDur(d.total) + ' ' : ''}(${d.at})\n` + why.join('\n');
+    }).join('\n\n');
+  }
   if (S.tab === 'days') return head(`${M.A.title} — ${span}`) + '\n' + filteredDays().filter((d) => d.items.length).map((d) => `${fWD(d.date)} ${fDM(d.date)}\n` + d.items.map((it) => em(it.status) + plain(it.text)).join('\n')).join('\n\n');
   if (S.tab === 'done') {
     const list = filteredDone();
@@ -1264,7 +1422,7 @@ function go(patch, opts = {}) {
   const co = 'company' in patch && patch.company !== S.company;
   Object.assign(S, patch);
   if (co) { store.set('company', S.company); M = buildModel(viewData(), M.version); renderHeader(); }
-  if (patch.tab || 'day' in patch) writeHash();
+  if (patch.tab || 'day' in patch || 'ot' in patch) writeHash();
   syncInputs(); render();
   if (opts.top) window.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 }
@@ -1281,7 +1439,9 @@ document.addEventListener('click', (ev) => {
   if (t.dataset.toggle) { const id = t.dataset.toggle; setOpen(id, document.getElementById(id)?.hidden); $('#expand').textContent = allOpen() ? 'اقفل الكل' : 'افتح الكل'; return; }
   if (t.dataset.dayGo !== undefined) { if (!t.dataset.dayGo) return; go({ tab: 'today', day: t.dataset.dayGo === TODAY ? null : t.dataset.dayGo }, { top: true }); return; }
   if (t.dataset.tab) { go({ tab: t.dataset.tab }, { top: true }); return; }
-  if (t.dataset.act === 'reset') { go({ period: 'all', from: '', to: '', status: 'all', project: 'all', q: '' }); return; }
+  if (t.dataset.act === 'reset') { go({ period: 'all', from: '', to: '', status: 'all', project: 'all', q: '', ot: false }); return; }
+  if (t.id === 'ot') { go({ ot: !S.ot }); return; }
+  if (t.dataset.act === 'ot') { go({ tab: 'days', ot: true }, { top: true }); return; }
   if (t.dataset.proj) { go({ tab: 'done', project: t.dataset.proj }, { top: true }); return; }
   if (t.dataset.company) { go({ company: t.dataset.company, project: 'all' }); return; }
 });
