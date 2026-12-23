@@ -512,7 +512,7 @@ const stIcon = (key) => `<span class="st ${key || 'none'}">${ICON[key] || ICON.n
 const chip = (key, label) => key ? `<span class="chip ${key}">${ICON[key]}<span>${esc(label || STATUS[key])}</span></span>` : '';
 
 /* ================= markdown ================= */
-let COMMITS = new Map(), HAS_GIT = false, DOLPHIN_WEB = 'https://github.com/samehmesrega/dolphin-platform', SITE_WEB = '';
+let COMMITS = new Map(), HAS_GIT = false, DOLPHIN_WEB = 'https://github.com/samehmesrega/dolphin-platform', SITE_WEB = '', REPO_WEB = {};
 const HASH_RE = /(?<![0-9A-Za-z#/\-])([0-9a-f]{7,40})(?![0-9A-Za-z])/g;
 const isHashLike = (h) => /[a-f]/.test(h) && /\d/.test(h);
 function commitLink(h, ctx) {
@@ -545,7 +545,7 @@ function inline(src, ctx = {}) {
   s = s.replace(/https?:\/\/[^\s<>«»)\]،]+/g, (u) => { const t = u.replace(/[.,:;]+$/, ''); return keep(`<a href="${esc(t)}" target="_blank" rel="noopener" dir="ltr">${esc(t)}</a>`) + u.slice(t.length); });
   s = esc(s);
   s = s.replace(HASH_RE, (m, h) => { if (!isHashLike(h)) return m; const l = commitLink(h, ctx); return l ? keep(l) : m; });
-  s = s.replace(/PR #(\d+)/g, (_, n) => keep(`<a class="hash" href="${esc(DOLPHIN_WEB)}/pull/${n}" target="_blank" rel="noopener" dir="ltr">PR #${n}</a>`));
+  s = s.replace(/PR #(\d+)/g, (m, n) => { const web = 'pr' in ctx ? ctx.pr : DOLPHIN_WEB; return web ? keep(`<a class="hash" href="${esc(web)}/pull/${n}" target="_blank" rel="noopener" dir="ltr">PR #${n}</a>`) : m; });
   s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => tok[+i]);
 }
@@ -572,28 +572,43 @@ function blocks(lines, ctx) {
 }
 
 /* ================= company scope (scope.mjs, inlined by build.mjs) ================= */
-// Which company each piece of the work log belongs to: مجسّم, or ديجيتكس (everything else).
+// Which company each piece of the work log belongs to: مجسّم, Choroida (Ocumate and its agents), or ديجيتكس (everything else).
 // One source of truth for two users:
-//   - build.mjs encrypts one package per company, so a company password never decrypts the other's work;
+//   - build.mjs encrypts one package per company that has a password, so a company password never decrypts another's work;
 //   - the page (template.html) offers a company switch to whoever opened the full package.
 // build.mjs inlines this file into the page with `export` stripped — keep it plain, import-free browser JS.
 
+// subtitle + lead: what a company's own page says instead of «Vibe Coder في Digitics» and «من أول يوم في الشركة».
 const COMPANIES = [
-  { id: 'mujassam', name: 'مجسّم', subtitle: 'Vibe Coder في مجسّم' },
+  { id: 'mujassam', name: 'مجسّم', subtitle: 'Vibe Coder في مجسّم', lead: 'ملف بكل اللي اتعمل في مجسّم' },
   { id: 'digitics', name: 'ديجيتكس', subtitle: '' },
+  { id: 'choroida', name: 'Choroida', subtitle: 'شغل Choroida', lead: 'ملف بكل اللي اتعمل لـChoroida' },
 ];
-const REPO_COMPANY = { mujassam: 'mujassam' }; // anything not listed is Digitics'
+const REPO_COMPANY = { mujassam: 'mujassam', ocumate: 'choroida' }; // anything not listed is Digitics'
 
 // «مجسّم» with or without the shadda, not «مجسّمات» (3D models in general).
 const MUJASSAM_RE = /مجسّ?م(?![ء-ي])|mujassam/i;
+const CHOROIDA_RE = /ocumate|choroida/i;
 const STATUS_RE = /^[\s✅🧪⏳⏹️]+/u;
+const bare = (text) => String(text).replace(STATUS_RE, '').replace(/\*\*/g, '');
+const labelOf = (t) => (t.match(/^([^:\n]{1,32}):\s/) || [])[1];
+// مجسّم first: a text that names both was مجسّم's before Choroida had a company of its own
+const named = (s) => (MUJASSAM_RE.test(s) ? 'mujassam' : CHOROIDA_RE.test(s) ? 'choroida' : null);
 
-/** «مجسّم: …» / «دولفين: …» — a short label before the first colon decides; otherwise any mention of مجسّم. */
+/** «مجسّم: …» / «Ocumate: …» / «دولفين: …» — a short label before the first colon decides; otherwise any mention of مجسّم, then of Ocumate or Choroida. */
 function companyOfText(text) {
-  const t = String(text).replace(STATUS_RE, '').replace(/\*\*/g, '');
-  const p = t.match(/^([^:\n]{1,32}):\s/);
-  if (p) return MUJASSAM_RE.test(p[1]) ? 'mujassam' : 'digitics';
-  return MUJASSAM_RE.test(t) ? 'mujassam' : 'digitics';
+  const t = bare(text), label = labelOf(t);
+  return named(label === undefined ? t : label) || 'digitics';
+}
+/**
+ * An entry under a project section: the section decides, and only a label before the first colon moves it elsewhere
+ * («Ocumate: …» under «أدوات الشغل»). So «مجسّم: مدونة … زي educate بتاع Choroida» stays مجسّم's.
+ * One older exception stays: a title with no label that names مجسّم anywhere is مجسّم's («تجهيز اللاب لمجسّم»).
+ */
+function companyOfEntry(title, secCompany) {
+  const t = bare(title), label = labelOf(t);
+  if (label !== undefined) return named(label) || secCompany;
+  return MUJASSAM_RE.test(t) ? 'mujassam' : secCompany;
 }
 const titleOf = (h3) => h3.replace(/^###\s*/, '').replace(/^\d{4}-\d{2}-\d{2}(?:\s*[←→]\s*\d{4}-\d{2}-\d{2})?\s*[—–-]\s*/, '');
 
@@ -648,9 +663,7 @@ function scopeAchievements(md, company) {
     }
     if (l.startsWith('### ')) {
       flushEntry();
-      const own = companyOfText(titleOf(l));
-      // inside a project section the section decides, unless the entry names مجسّم itself («تجهيز اللاب لمجسّم»)
-      entry = { company: kind === 'project' && own !== 'mujassam' ? secCompany : own, lines: [l] };
+      entry = { company: kind === 'project' ? companyOfEntry(titleOf(l), secCompany) : companyOfText(titleOf(l)), lines: [l] };
       continue;
     }
     if (entry) {
@@ -694,9 +707,10 @@ function scopeData(data, company) {
   const a = data.sources.achievements, d = data.sources.daily;
   let ach = scopeAchievements(a.text, company);
   const daily = scopeDaily(d.text, company);
-  if (company === 'mujassam') {
+  const lead = COMPANIES.find((c) => c.id === company)?.lead;
+  if (lead) {
     const start = firstDay(ach, daily);
-    if (start) ach = ach.replace(/^>.*\d{4}-\d{2}-\d{2}.*$/m, `> ملف بكل اللي اتعمل في مجسّم من أول يوم (${start}).`);
+    if (start) ach = ach.replace(/^>.*\d{4}-\d{2}-\d{2}.*$/m, `> ${lead} من أول يوم (${start}).`);
   }
   const repos = ((data.git && data.git.repos) || []).filter((r) => (REPO_COMPANY[r.key] || 'digitics') === company);
   const ot = data.overtime && {
@@ -796,6 +810,14 @@ function computeOvertime(src, commits) {
 }
 
 const COMPANY_OPTS = [{ id: 'all', name: 'الكل' }, ...COMPANIES];
+// الكوميت المعروف من git بيفتح ريبو نفسه (commitLink). اللي مش معروف، وأي «PR #»، بيفتح ريبو شركة البند:
+// بند Ocumate ⇐ ريبو Ocumate، وبند مجسّم ⇐ ريبو مجسّم، والباقي دولفين (وdigitics.org لقسم الموقع).
+// شركة ريبوها مش في الداتا ⇐ من غير لينك، أحسن من لينك على ريبو شركة تانية.
+function linkCtx(company, secName = '') {
+  const key = Object.keys(REPO_COMPANY).find((k) => REPO_COMPANY[k] === company);
+  const own = key ? REPO_WEB[key] || '' : DOLPHIN_WEB;
+  return { web: !key && /digitics\.org/.test(secName) && SITE_WEB ? SITE_WEB : own, pr: own };
+}
 const companyName = (id) => (COMPANIES.find((c) => c.id === id) || {}).name || '';
 let BASE = null; // الداتا زي ما اتفتحت — الموديل بيتبني من نسخة مقصوصة منها لما الشركة تتغيّر
 const viewData = () => (BASE.scope ? BASE : scopeData(BASE, S.company));
@@ -820,7 +842,7 @@ function parseAchievements(md) {
       else if (/^أبرز/.test(name)) mode = 'top';
       else if (/شغّال عليه|شغال عليه/.test(name)) { mode = 'wip'; sec = WIP_SEC; }
       else if (/إزاي الملف|ازاي الملف/.test(name)) mode = 'how';
-      else { mode = 'project'; sec = { id: String(R.sections.length), name: cleanProject(name), intro: [] }; R.sections.push(sec); }
+      else { mode = 'project'; sec = { id: String(R.sections.length), name: cleanProject(name), co: companyOfText(name.replace(/^\d+\)\s*/, '')), intro: [] }; R.sections.push(sec); }
       continue;
     }
     if (mode === 'pre') { if (l.startsWith('>')) R.intro.push(l.replace(/^>\s?/, '')); continue; }
@@ -865,7 +887,7 @@ function finishEntry(e, i) {
     else { const f = firstEmoji(bodyText); if (f) e.status = f.key; }
   }
   e.wip = !!e.sec.wip;
-  e.ctx = { web: /digitics\.org/.test(e.sec.name) && SITE_WEB ? SITE_WEB : DOLPHIN_WEB };
+  e.ctx = linkCtx(e.sec.wip ? companyOfText(rest) : companyOfEntry(rest, e.sec.co), e.sec.name);
   e.commits = hashesIn(rest + '\n' + bodyText);
   const ds = new Set();
   for (let d = e.date; d <= e.end && ds.size < 400; d = addDays(d, 1)) ds.add(d);
@@ -898,7 +920,7 @@ function finishTop(t, i) {
     while (j < body.length && body[j].trim() && !/^\s*-\s/.test(body[j])) s += ' ' + body[j++].trim();
     t.metric = s.trim(); body.splice(k, j - k);
   }
-  t.ctx = { web: DOLPHIN_WEB };
+  t.ctx = linkCtx(companyOfText(t.head));
   t.html = blocks(body, t.ctx);
   t.text = body.map((l) => plain(l.trim()).replace(/^- /, '   ')).filter((l) => l.trim()).join('\n');
   t.hay = norm(t.head + ' ' + t.body.join(' '));
@@ -954,6 +976,7 @@ function buildModel(DATA, version) {
   const byKey = Object.fromEntries(repos.map((r) => [r.key, r]));
   if (byKey.dolphin) DOLPHIN_WEB = byKey.dolphin.web;
   SITE_WEB = byKey.site ? byKey.site.web : '';
+  REPO_WEB = Object.fromEntries(repos.map((r) => [r.key, r.web]));
   const A = parseAchievements(DATA.sources.achievements.text);
   A.entries.forEach(finishEntry);
   A.wipOld.forEach((b, i) => A.entries.push(oldWipToEntry(b, i)));
@@ -970,7 +993,7 @@ function buildModel(DATA, version) {
   for (const e of A.entries) for (const d of e.dates) { if (!entriesByDay.has(d)) entriesByDay.set(d, []); entriesByDay.get(d).push(e); }
   const dayMap = new Map(DAILY.days.map((d) => [d.date, d]));
   for (const d of DAILY.days) for (const it of d.items) {
-    it.html = inline(it.text, { web: DOLPHIN_WEB }); it.hay = norm(it.text); it.words = keyWords(it.text);
+    it.html = inline(it.text, linkCtx(companyOfText(it.text))); it.hay = norm(it.text); it.words = keyWords(it.text);
     it.entry = matchEntry(it.text, d.date, entriesByDay);
   }
   const index = A.index.map((r, i) => {
@@ -1334,7 +1357,7 @@ function render() {
   $('#tabs').innerHTML = TABS.map((t) => `<button type="button" role="tab" class="tab" id="t-${t.id}" aria-controls="v-${t.id}" aria-selected="${S.tab === t.id}" tabindex="${S.tab === t.id ? 0 : -1}">${t.label}${counts[t.id] !== '' ? `<span class="c">${counts[t.id]}</span>` : ''}</button>`).join('');
   for (const t of TABS) { const v = $('#v-' + t.id); v.hidden = S.tab !== t.id; v.setAttribute('aria-labelledby', 't-' + t.id); if (v.hidden) v.innerHTML = ''; }
   const filt = FILTER_TABS.has(S.tab);
-  const both = !BASE.scope; // الباسورد الكامل: الشركتين جوه، فيه سويتش
+  const both = !BASE.scope; // الباسورد الكامل: كل الشركات جوه، فيه سويتش
   $('#company').hidden = !both;
   $('#company').innerHTML = both ? COMPANY_OPTS.map((c) => `<button type="button" data-company="${c.id}" aria-pressed="${S.company === c.id}">${esc(c.name)}</button>`).join('') : '';
   $('#search-wrap').hidden = S.tab === 'today';
@@ -1522,7 +1545,7 @@ async function decryptPkg(enc, key) {
   const text = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
   return JSON.parse(text);
 }
-// تلات نسخ متشفّرة: `enc` الكاملة + `scoped` (مجسّم بس، ديجيتكس بس)، كل واحدة بباسورد وsalt. المفتاح بيفتكر الـsalt بتاعه.
+// نسخ متشفّرة: `enc` الكاملة + `scoped` (واحدة لكل شركة ليها باسورد: مجسّم بس، ديجيتكس بس)، كل واحدة بباسورد وsalt. المفتاح بيفتكر الـsalt بتاعه.
 const encsOf = (pkg) => [pkg.enc, ...(pkg.scoped || [])].filter(Boolean);
 const verOf = (pkg, enc) => (enc && enc.version) || pkg.version;
 const encFor = (pkg) => (KEY ? encsOf(pkg).find((e) => e.salt === KEY.salt) : null);
